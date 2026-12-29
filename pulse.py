@@ -1,6 +1,7 @@
 """Personal shadow journal. Python 3.12, Pillow for chart rendering."""
 import json
 import charts
+import gpt_review
 from queue import Queue, Empty, Full
 from threading import Thread
 import paper
@@ -185,6 +186,8 @@ def command(db,msg,pin):
         text = "/start"
     if not _authorized(cid):
         return
+    if text in ("/gpt_on","/gpt_off","/review","GPT вкл","GPT выкл","Разбор GPT"):
+        return gpt_review.handle(db,text,int(time.time()))
     if text in ("/start","Старт"):
         put(db,"active",1)
         return "Наблюдение включено. Отчёт после закрытия 15 минут. Сравнение с 5 минутами в /stats."
@@ -284,7 +287,8 @@ def run():
         tg("sendMessage",chat_id=config.TELEGRAM_CHAT_ID,text=text,
            reply_markup={"keyboard":[["Старт","Пауза"],["Статус","Статистика"],["Счёт","Сравнение","Проверка"],
                                       ["График "+a+" 5" for a in ASSETS],
-                                      ["График "+a+" 15" for a in ASSETS]],"resize_keyboard":True})
+                                      ["График "+a+" 15" for a in ASSETS],
+                                      ["GPT вкл","Разбор GPT","GPT выкл"]],"resize_keyboard":True})
 
     path = "/data/journal.sqlite" if os.getenv("RAILWAY_SERVICE_ID") else "journal.sqlite"
     db = connect(path)
