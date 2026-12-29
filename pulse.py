@@ -1,6 +1,7 @@
 """Personal shadow journal. Python 3.12, Pillow for chart rendering."""
 import json
 import charts
+import history
 import gpt_review
 from queue import Queue, Empty, Full
 from threading import Thread
@@ -34,6 +35,7 @@ def connect(path):
       PRIMARY KEY(asset,span,t));
     """)
     paper.setup(db)
+    history.setup(db)
     return db
 
 
@@ -103,7 +105,7 @@ def stats(db):
           sum(prediction<>0 AND {field}<>0),sum(prediction=0),sum({field}=0)
           FROM trials b {join} WHERE {field} IS NOT NULL
           GROUP BY b.span,b.asset ORDER BY b.span DESC,b.asset""").fetchall()
-        result.extend([f"{a} {s}м   {w}/{n}   проп. {p}   равно {e}"
+        result.extend([f"{a} {s}м   {w}/{n}   проп. {p}   равно {e}   ошибок {n-w}"
                        for s,a,w,n,p,e in rows] or ["Нет закрытых наблюдений"])
     return "\n".join(result)
 
@@ -138,9 +140,8 @@ def market(asset):
         try:
             rows = request(host+f"/api/v3/klines?symbol={asset}USDT&interval=1m&limit=1000")
             now = int(time.time())
-            bars = {r[0]//60000:(Decimal(r[1]),Decimal(r[4])) for r in rows
-                    if r[0]%60000 == 0 and r[6]==r[0]+59999 and r[6] < now*1000}
-            if now//60-1 in bars and all(v.is_finite() and v>0 for pair in bars.values() for v in pair):
+            bars = history.Bars(rows,now)
+            if now//60-1 in bars:
                 return bars,now
         except (OSError,ValueError,KeyError,IndexError,TypeError,ArithmeticError):
             continue
@@ -194,6 +195,8 @@ def command(db,msg,pin):
     if text in ("/pause","Пауза"):
         put(db,"active",0)
         return "Новые гипотезы на паузе. Открытые окна отслеживаются."
+    if text in ("/history","История"):
+        return history.report(db)
     if text in ("/audit","Проверка"):
         return audit(db,int(time.time())//60)
     if text.startswith("/chart") or text.startswith("График "):
@@ -232,6 +235,8 @@ def tick(db,minute):
             bars,ts = market(asset)
             if ts//60 != minute:
                 raise RuntimeError("late")
+            if isinstance(bars,history.Bars):
+                history.save(db,asset,bars)
             reports.extend(process(db,asset,bars,ts,get(db,"active")=="1"))
             complete = all(i in bars for i in range(minute-15,minute))
             feed.append(asset+(" OK" if complete else " разрыв"))
@@ -258,6 +263,10 @@ def collect(path,queue):
                         queue.put_nowait(report)
                     except Full:
                         print("Notification buffer full; history retained")
+                hour = str(checked//60)
+                if get(db,"training_hour") != hour:
+                    history.daily(db,ASSETS,checked)
+                    put(db,"training_hour",hour)
         time.sleep(1)
 
 
@@ -285,7 +294,7 @@ def run():
                     raise RuntimeError()
             return
         tg("sendMessage",chat_id=config.TELEGRAM_CHAT_ID,text=text,
-           reply_markup={"keyboard":[["Старт","Пауза"],["Статус","Статистика"],["Счёт","Сравнение","Проверка"],
+           reply_markup={"keyboard":[["Старт","Пауза"],["Статус","Статистика"],["Счёт","Сравнение","Проверка","История"],
                                       ["График "+a+" 5" for a in ASSETS],
                                       ["График "+a+" 15" for a in ASSETS],
                                       ["GPT вкл","Разбор GPT","GPT выкл"]],"resize_keyboard":True})

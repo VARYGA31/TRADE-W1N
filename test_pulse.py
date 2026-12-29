@@ -65,7 +65,7 @@ class Journal(unittest.TestCase):
         self.assertEqual(p.get(self.db,"active"),"0")
 
     def test_open_bar(self):
-        rows = [[60000*i,"1",0,0,"2",0,60000*i+59999] for i in (0,1)]
+        rows = [[60000*i,"1","2","1","2",0,60000*i+59999,0] for i in (0,1)]
         with patch.object(p,"request",return_value=rows),patch.object(p.time,"time",return_value=80):
             self.assertEqual(list(p.market("BTC")[0]),[0])
         with patch.object(p,"request",return_value=rows),patch.object(p.time,"time",return_value=200):
