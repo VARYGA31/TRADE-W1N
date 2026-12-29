@@ -3,7 +3,7 @@ import hashlib
 import os as config_env
 from types import SimpleNamespace
 
-config = SimpleNamespace(TELEGRAM_CHAT_ID=config_env.getenv("TELEGRAM_CHAT_ID",""))
+config = SimpleNamespace(TELEGRAM_CHAT_ID=config_env.getenv("TELEGRAM_CHAT_ID","").strip())
 
 def _authorized(chat_id):
     return str(chat_id)==str(config.TELEGRAM_CHAT_ID)

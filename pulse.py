@@ -270,12 +270,23 @@ def collect(path,queue):
         time.sleep(1)
 
 
-def run():
-    token = os.getenv("TELEGRAM_BOT_TOKEN")
+def startup():
+    token = os.getenv("TELEGRAM_BOT_TOKEN","").strip()
     if os.getenv("RAILWAY_SERVICE_ID"):
-        if not token or not config.TELEGRAM_CHAT_ID.isdecimal() or os.getenv("RAILWAY_VOLUME_MOUNT_PATH")!="/data":
-            raise SystemExit("Required: TELEGRAM_BOT_TOKEN, numeric TELEGRAM_CHAT_ID, volume /data")
+        if not token or not token.isascii() or not token.partition(":")[0].isdigit() or not token.partition(":")[2]:
+            raise SystemExit("Check TELEGRAM_BOT_TOKEN in Railway Variables")
+        owner = config.TELEGRAM_CHAT_ID
+        if not (owner.isascii() and owner.isdecimal() and not owner.startswith("0")):
+            raise SystemExit("Set TELEGRAM_CHAT_ID to your numeric private chat ID")
+        if os.getenv("RAILWAY_VOLUME_MOUNT_PATH")!="/data":
+            raise SystemExit("Attach a persistent Railway volume at /data")
+        return token, "/data/journal.sqlite"
     token = token or getpass("BotFather token (hidden): ").strip()
+    return token, "journal.sqlite"
+
+
+def run():
+    token,path = startup()
     if not token:
         return
     def tg(method, **params):
@@ -299,7 +310,6 @@ def run():
                                       ["График "+a+" 15" for a in ASSETS],
                                       ["GPT вкл","Разбор GPT","GPT выкл"]],"resize_keyboard":True})
 
-    path = "/data/journal.sqlite" if os.getenv("RAILWAY_SERVICE_ID") else "journal.sqlite"
     db = connect(path)
     queue = Queue(maxsize=12)
     worker = Thread(target=collect,args=(path,queue),daemon=True)

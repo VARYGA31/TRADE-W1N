@@ -27,9 +27,9 @@ def summary(db, minute):
 
 def ask(key, rows):
     payload = {
-        "model": os.getenv("OPENAI_MODEL","").strip() or "gpt-4.1-mini",
+        "model": os.getenv("OPENAI_MODEL","").strip() or "gpt-6-luna",
         "store": False,
-        "max_output_tokens": 550,
+        "max_output_tokens": 1500,
         "instructions": (
             "Ты проверяешь полноту журнала свечей Binance за последние 24 часа. "
             "Ответь по-русски кратко. Сопоставь recorded и calendar, closed и recorded. "
@@ -40,6 +40,8 @@ def ask(key, rows):
         ),
         "input": json.dumps(rows)
     }
+    if payload["model"] in ("gpt-6-luna","gpt-6.3-astra"):
+        payload["reasoning"] = {"effort":"low"}
     req = Request("https://api.openai.com/v1/responses",json.dumps(payload).encode(),
                   {"Authorization":"Bearer "+key,"Content-Type":"application/json"})
     with urlopen(req,timeout=20) as r:
