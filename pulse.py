@@ -1,5 +1,8 @@
-"""Personal shadow journal. Python 3.12, standard library only."""
+"""Personal shadow journal. Python 3.12, Pillow for chart rendering."""
 import json
+import charts
+from queue import Queue, Empty, Full
+from threading import Thread
 import paper
 import os
 import secrets
@@ -136,11 +139,38 @@ def market(asset):
             now = int(time.time())
             bars = {r[0]//60000:(Decimal(r[1]),Decimal(r[4])) for r in rows
                     if r[0]%60000 == 0 and r[6]==r[0]+59999 and r[6] < now*1000}
-            if now//60-1 in bars and all(min(pair)>0 for pair in bars.values()):
+            if now//60-1 in bars and all(v.is_finite() and v>0 for pair in bars.values() for v in pair):
                 return bars,now
         except (OSError,ValueError,KeyError,IndexError,TypeError,ArithmeticError):
             continue
     raise RuntimeError("Нет свежих данных")
+
+
+def chart(asset,span):
+    for host in HOSTS:
+        try:
+            rows = request(host+f"/api/v3/klines?symbol={asset}USDT&interval={span}m&limit=120")
+            bars = charts.closed(rows,span,time.time())
+            return charts.render(asset,span,bars)
+        except (OSError,ValueError,TypeError,KeyError,IndexError,ArithmeticError,ImportError):
+            continue
+    return "График недоступен. Проверьте полноту свечей Binance и установку Pillow."
+
+
+def audit(db,minute):
+    lines = ["Последние 24 ч • закрыто / календарных окон",
+             "Включая время до запуска и паузы. Пропуски стратегии считаются записями."]
+    for span in (5,15):
+        end = minute-minute%span
+        for asset in ASSETS:
+            done,missing,matched,diff = db.execute("""SELECT count(b.outcome),
+                count(*)-count(b.outcome),count(m.outcome) FILTER(WHERE b.outcome IS NOT NULL),
+                count(*) FILTER(WHERE b.outcome<>m.outcome)
+                FROM trials b LEFT JOIN manual m USING(asset,span,t)
+                WHERE b.span=? AND b.asset=? AND b.t>=? AND b.t<?""",
+                (span,asset,end-1440,end)).fetchone()
+            lines.append(f"{asset} {span}м • {done}/{1440//span} • без итога {missing} • расхождения 1win {diff}/{matched}")
+    return "\n".join(lines)
 
 
 def command(db,msg,pin):
@@ -161,6 +191,16 @@ def command(db,msg,pin):
     if text in ("/pause","Пауза"):
         put(db,"active",0)
         return "Новые гипотезы на паузе. Открытые окна отслеживаются."
+    if text in ("/audit","Проверка"):
+        return audit(db,int(time.time())//60)
+    if text.startswith("/chart") or text.startswith("График "):
+        try:
+            _,a,s = text.split()
+            if a.upper() in ASSETS and s in ("5","15"):
+                return chart(a.upper(),int(s))
+        except ValueError:
+            pass
+        return "/chart BTC 15 • BTC, ETH или BNB • период 5 или 15"
     if text in ("/balance","Счёт"):
         return paper.account(db)
     if text in ("/lab","Сравнение"):
@@ -182,6 +222,42 @@ def command(db,msg,pin):
     return ("Включено" if get(db,"active")=="1" else "Пауза")+"\n"+get(db,"feed","Данных пока нет")+"\n/fact — внести итог 1win"
 
 
+def tick(db,minute):
+    reports,feed = [],[]
+    for asset in ASSETS:
+        try:
+            bars,ts = market(asset)
+            if ts//60 != minute:
+                raise RuntimeError("late")
+            reports.extend(process(db,asset,bars,ts,get(db,"active")=="1"))
+            complete = all(i in bars for i in range(minute-15,minute))
+            feed.append(asset+(" OK" if complete else " разрыв"))
+        except RuntimeError:
+            feed.append(asset+" нет данных")
+    put(db,"feed",stamp(minute)+" МСК • "+", ".join(feed))
+    if reports or (any(not f.endswith(" OK") for f in feed) and minute%15==0):
+        return "Демо 15 мин • Binance USDT\n"+"\n".join(reports)+"\n"+get(db,"feed")
+
+
+def collect(path,queue):
+    db = connect(path)
+    checked = -1
+    while True:
+        now = int(time.time())
+        if now//60!=checked and now%60>=3:
+            pending = db.execute("SELECT 1 FROM trials WHERE outcome IS NULL AND t+span>? LIMIT 1",
+                                 (now//60-1000,)).fetchone()
+            if get(db,"active")=="1" or pending:
+                checked = now//60
+                report = tick(db,checked)
+                if report:
+                    try:
+                        queue.put_nowait(report)
+                    except Full:
+                        print("Notification buffer full; history retained")
+        time.sleep(1)
+
+
 def run():
     token = os.getenv("TELEGRAM_BOT_TOKEN")
     if os.getenv("RAILWAY_SERVICE_ID"):
@@ -197,45 +273,54 @@ def run():
         return res["result"]
 
     def send(text):
+        if isinstance(text,bytes):
+            data,boundary = charts.multipart(config.TELEGRAM_CHAT_ID,text)
+            req = Request(f"https://api.telegram.org/bot{token}/sendPhoto",data,
+                          {"Content-Type":"multipart/form-data; boundary="+boundary})
+            with urlopen(req, timeout=12) as res:
+                if not json.load(res)["ok"]:
+                    raise RuntimeError()
+            return
         tg("sendMessage",chat_id=config.TELEGRAM_CHAT_ID,text=text,
-           reply_markup={"keyboard":[["Старт","Пауза"],["Статус","Статистика"],["Счёт","Сравнение"]],"resize_keyboard":True})
+           reply_markup={"keyboard":[["Старт","Пауза"],["Статус","Статистика"],["Счёт","Сравнение","Проверка"],
+                                      ["График "+a+" 5" for a in ASSETS],
+                                      ["График "+a+" 15" for a in ASSETS]],"resize_keyboard":True})
 
-    me = tg("getMe")
+    path = "/data/journal.sqlite" if os.getenv("RAILWAY_SERVICE_ID") else "journal.sqlite"
+    db = connect(path)
+    queue = Queue(maxsize=12)
+    worker = Thread(target=collect,args=(path,queue),daemon=True)
+    worker.start()
+    while worker.is_alive():
+        try:
+            me = tg("getMe")
+            break
+        except (OSError,RuntimeError,ValueError) as err:
+            print("Telegram getMe failed",type(err).__name__,getattr(err,"code",""))
+            time.sleep(15)
+    else:
+        raise SystemExit("Collector stopped")
     print("@"+me["username"])
-    db = connect("journal.sqlite")
     config.TELEGRAM_CHAT_ID = config.TELEGRAM_CHAT_ID or get(db,"owner")
     pin = secrets.token_hex(8)
     if not config.TELEGRAM_CHAT_ID:
         print("Send this one-time code to your bot in a private chat:",pin)
     key = "offset"+str(me["id"])
-    checked = -1
-    while True:
+    while worker.is_alive():
         try:
             for update in tg("getUpdates",offset=int(get(db,key,"0")),timeout=3,allowed_updates=["message"]):
                 answer = command(db,update.get("message",{}),pin)
                 put(db,key,update["update_id"]+1)
                 if answer:
                     send(answer)
-            now = int(time.time())
-            active = get(db,"active")=="1"
-            pending = db.execute("SELECT 1 FROM trials WHERE outcome IS NULL AND t+span>? LIMIT 1",
-                                 (now//60-1000,)).fetchone()
-            if (active or pending) and now//60!=checked and now%60>=3:
-                checked = now//60
-                reports,feed = [],[]
-                for asset in ASSETS:
-                    try:
-                        bars,ts = market(asset)
-                        reports.extend(process(db,asset,bars,ts,active))
-                        feed.append(asset+" OK")
-                    except RuntimeError:
-                        feed.append(asset+" нет данных")
-                put(db,"feed",stamp(checked)+" МСК • "+", ".join(feed))
-                if reports or any("нет" in f for f in feed) and checked%15==0:
-                    send("Демо 15 мин • Binance USDT\n"+"\n".join(reports)+"\n"+get(db,"feed"))
+            try:
+                send(queue.get_nowait())
+            except Empty:
+                pass
         except (OSError,RuntimeError,ValueError) as err:
-            print("Connection failed",type(err).__name__)
+            print("Telegram failed",type(err).__name__,getattr(err,"code",""))
             time.sleep(5)
+    raise SystemExit("Collector stopped")
 
 
 if __name__=="__main__":

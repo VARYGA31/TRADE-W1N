@@ -1,6 +1,8 @@
 FROM python:3.12-slim
 WORKDIR /app
-COPY astra.py pulse.py paper.py test_pulse.py test_paper.py ./
+COPY requirements.txt ./
+RUN pip install --no-cache-dir -r requirements.txt
+COPY astra.py pulse.py paper.py charts.py test_pulse.py test_paper.py test_review.py ./
 RUN python -m unittest
 WORKDIR /data
 CMD ["python", "-u", "/app/pulse.py"]
