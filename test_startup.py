@@ -64,7 +64,7 @@ class Startup(TestCase):
             api.assert_not_called()
         self.assertIn("включено",responses[0])
         self.assertIn("Включено",responses[1])
-        self.assertEqual(responses[1].count(" OK"),3)
+        self.assertEqual(responses[1].count("данные полные"),3)
         db=real_connect(path)
         self.addCleanup(db.close)
         self.assertEqual(db.execute("SELECT COUNT(*) FROM candles").fetchone()[0],105)

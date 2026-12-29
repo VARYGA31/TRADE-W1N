@@ -61,7 +61,7 @@ class Review(TestCase):
         with patch.object(pulse,"market",return_value=(bars,45*60+5)):
             pulse.tick(self.db,45)
         self.db.execute("INSERT INTO manual VALUES('BTC',15,30,-1)")
-        self.assertIn("BTC 15м • 1/96 • без итога 0 • расхождения 1win 1/1",pulse.audit(self.db,45))
+        self.assertIn("BTC   1/96 · без итога 0\n1win · расхождений 1/1",pulse.audit(self.db,45))
 
     def test_chart_command(self):
         with patch.object(pulse.config,"TELEGRAM_CHAT_ID","123"),patch.object(pulse,"chart",return_value=b"png") as chart:

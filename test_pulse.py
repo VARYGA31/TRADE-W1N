@@ -36,13 +36,13 @@ class Journal(unittest.TestCase):
         self.tick(2)
         self.data[4] = (104,100)
         self.tick(5)
-        self.assertIn("0/0   проп. 0   равно 1",p.stats(self.db))
+        self.assertIn("Ошибок 0 · пропусков 0 · равенств 1",p.stats(self.db))
 
     def test_skip(self):
         self.data[1] = (101,100)
         self.tick(2)
         self.tick(5)
-        self.assertIn("проп. 1",p.stats(self.db))
+        self.assertIn("пропусков 1",p.stats(self.db))
 
     def test_manual(self):
         self.tick(5)

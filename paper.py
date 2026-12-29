@@ -41,10 +41,10 @@ def price(db, key, value, now, closing):
 
 
 def account(db, lab=False):
-    lines = ["Сравнение на одинаковых окнах" if lab else "Демо • старт 1000 очков на период"]
+    lines = ["⚖️ Сравнение   ·   Одинаковые окна\nВерных ответов из числа проверенных." if lab else "🧮 Демо-счёт   ·   Старт с 1 000 очков\nВерно +1 · ошибка −1 · пропуск и равенство 0."]
     for source,join,field in [("Binance","","b.outcome"),
                               ("1win вручную","JOIN manual m USING(asset,span,t)","m.outcome")]:
-        lines.append(source)
+        lines.append("\n📍 "+source)
         for span in (5,15):
             rows = db.execute(f"""SELECT b.t,b.prediction,{field},s.baseline FROM trials b
                 LEFT JOIN shadow s USING(asset,span,t) {join}
@@ -66,8 +66,10 @@ def account(db, lab=False):
                 equity += change
                 peak = max(peak,equity)
                 drawdown = max(drawdown,peak-equity)
-            if lab:
+            if lab and not count:
+                lines.append(f"{span} мин · нет общих наблюдений")
+            elif lab:
                 lines.append(f"{span}м • фильтр {matches}/{count}, последняя минута {base}/{count}")
             else:
-                lines.append(f"{span}м • {equity} очк. • верно {wins}, ошибок {losses}, макс. просадка {drawdown}")
+                lines.append(f"{span}м • {equity} очков\nВерно {wins} · ошибок {losses} · просадка до {drawdown}")
     return "\n".join(lines)

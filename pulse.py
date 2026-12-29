@@ -1,6 +1,7 @@
 """Personal shadow journal. Python 3.12, Pillow for chart rendering."""
 import json
 import charts
+import panel
 import history
 import gpt_review
 from queue import Queue, Empty, Full
@@ -91,22 +92,27 @@ def process(db, asset, data, now, active=True):
             db.execute("UPDATE trials SET outcome=?,last=? WHERE asset=? AND span=? AND t=?",
                        (fact,str(last),asset,span,t))
             if span == 15:
-                reports.append(f"{asset} {stamp(t)} МСК • {ref} → {last}\n"
-                               f"Гипотеза {LABEL[pred] if pred else 'пропуск'}, факт {LABEL[fact]}")
+                mark = "⏭" if not pred else "➖" if not fact else "✅" if fact==pred else "❌"
+                prices = " → ".join(format(Decimal(v).normalize(),"f") for v in (ref,last))
+                reports.append(f"{mark} {asset}   ·   {stamp(t)[-5:]}–{stamp(t+15)[-5:]} МСК\n{prices}\n"
+                               f"Гипотеза — {LABEL[pred] if pred else 'пропуск'} · итог — {LABEL[fact]}")
     return reports
 
 
 def stats(db):
-    result = ["Верно / оценено, пропуски и равенства отдельно"]
+    result = ["🎯 Точность   ·   Все закрытые окна", "Пропуски и равенства не входят в процент верных ответов."]
     for title,join,field in [("Binance USDT","","b.outcome"),
                              ("1win вручную","JOIN manual m USING(asset,span,t)","m.outcome")]:
-        result.append(title)
+        result.append("\n📍 "+title)
         rows = db.execute(f"""SELECT b.span,b.asset,sum(prediction={field} AND prediction<>0),
           sum(prediction<>0 AND {field}<>0),sum(prediction=0),sum({field}=0)
           FROM trials b {join} WHERE {field} IS NOT NULL
           GROUP BY b.span,b.asset ORDER BY b.span DESC,b.asset""").fetchall()
-        result.extend([f"{a} {s}м   {w}/{n}   проп. {p}   равно {e}   ошибок {n-w}"
-                       for s,a,w,n,p,e in rows] or ["Нет закрытых наблюдений"])
+        if not rows:
+            result.append("Пока нет закрытых наблюдений.")
+        for s,a,w,n,p,e in rows:
+            percent = f"{100*w/n:.1f}%".replace(".",",") if n else "нет оценки"
+            result.append(f"{a} · {s} мин   {percent}   ({w}/{n})\nОшибок {n-w} · пропусков {p} · равенств {e}")
     return "\n".join(result)
 
 
@@ -160,9 +166,9 @@ def chart(asset,span):
 
 
 def audit(db,minute):
-    lines = ["Последние 24 ч • закрыто / календарных окон",
-             "Включая время до запуска и паузы. Пропуски стратегии считаются записями."]
+    lines = ["🔎 Проверка   ·   Последние 24 часа", "Закрыто из всех окон суток. Учтено время до запуска и на паузе."]
     for span in (5,15):
+        lines.append(f"\n⏱ {span} минут")
         end = minute-minute%span
         for asset in ASSETS:
             done,missing,matched,diff = db.execute("""SELECT count(b.outcome),
@@ -171,7 +177,8 @@ def audit(db,minute):
                 FROM trials b LEFT JOIN manual m USING(asset,span,t)
                 WHERE b.span=? AND b.asset=? AND b.t>=? AND b.t<?""",
                 (span,asset,end-1440,end)).fetchone()
-            lines.append(f"{asset} {span}м • {done}/{1440//span} • без итога {missing} • расхождения 1win {diff}/{matched}")
+            manual = f"расхождений {diff}/{matched}" if matched else "нет сверки"
+            lines.append(f"{asset}   {done}/{1440//span} · без итога {missing}\n1win · {manual}")
     return "\n".join(lines)
 
 
@@ -187,19 +194,26 @@ def command(db,msg,pin):
         text = "/start"
     if not _authorized(cid):
         return
-    if text in ("/gpt_on","/gpt_off","/review","GPT вкл","GPT выкл","Разбор GPT"):
+    text = panel.navigate(db,text)
+    if text in panel.GUIDES:
+        return panel.GUIDES[text]
+    if text in ("/menu","/status"):
+        return panel.dashboard(db)
+    if text=="/gpt":
+        return panel.gpt_info(db,int(time.time()))
+    if text in ("/gpt_on","/gpt_off","/review"):
         return gpt_review.handle(db,text,int(time.time()))
-    if text in ("/start","Старт"):
+    if text == "/start":
         put(db,"active",1)
-        return "Наблюдение включено. Отчёт после закрытия 15 минут. Сравнение с 5 минутами в /stats."
-    if text in ("/pause","Пауза"):
+        return panel.dashboard(db,"Наблюдение включено. Итоги за 15 минут придут после закрытия окна.")
+    if text == "/pause":
         put(db,"active",0)
-        return "Новые гипотезы на паузе. Открытые окна отслеживаются."
-    if text in ("/history","История"):
+        return panel.dashboard(db,"Завершу уже начатые наблюдения. Новые пока не открываю.")
+    if text == "/history":
         return history.report(db)
-    if text in ("/audit","Проверка"):
+    if text == "/audit":
         return audit(db,int(time.time())//60)
-    if text.startswith("/chart") or text.startswith("График "):
+    if text.startswith("/chart"):
         try:
             _,a,s = text.split()
             if a.upper() in ASSETS and s in ("5","15"):
@@ -207,9 +221,9 @@ def command(db,msg,pin):
         except ValueError:
             pass
         return "/chart BTC 15 • BTC, ETH или BNB • период 5 или 15"
-    if text in ("/balance","Счёт"):
+    if text == "/balance":
         return paper.account(db)
-    if text in ("/lab","Сравнение"):
+    if text == "/lab":
         return paper.account(db, True)
     if text.startswith(("/level","/finish")):
         try:
@@ -221,11 +235,11 @@ def command(db,msg,pin):
             return paper.price(db,(a.upper(),s,t),v,int(time.time()),op=="/finish")
         except (ValueError,OverflowError,OSError):
             return "Пример по началу окна МСК\n/level BTC 15 2026-12-29 23:45 50000\n/finish BTC 15 2026-12-29 23:45 50001"
-    if text in ("/stats","Статистика"):
+    if text == "/stats":
         return stats(db)
     if text.startswith("/fact"):
         return manual(db,text,int(time.time()))
-    return ("Включено" if get(db,"active")=="1" else "Пауза")+"\n"+get(db,"feed","Данных пока нет")+"\n/fact — внести итог 1win"
+    return "❓ Не узнал команду\n\nВыберите кнопку в меню или откройте /help."
 
 
 def tick(db,minute):
@@ -244,7 +258,9 @@ def tick(db,minute):
             feed.append(asset+" нет данных")
     put(db,"feed",stamp(minute)+" МСК • "+", ".join(feed))
     if reports or (any(not f.endswith(" OK") for f in feed) and minute%15==0):
-        return "Демо 15 мин • Binance USDT\n"+"\n".join(reports)+"\n"+get(db,"feed")
+        title = "📊 Итоги за 15 минут" if reports else "⚠️ Проверьте данные"
+        return (title+"   ·   Binance USDT\n\n"+"\n\n".join(reports)
+                +"\n\n🕒 "+get(db,"feed").replace(" OK"," ✓"))
 
 
 def collect(path,queue):
@@ -304,11 +320,8 @@ def run():
                 if not json.load(res)["ok"]:
                     raise RuntimeError()
             return
-        tg("sendMessage",chat_id=config.TELEGRAM_CHAT_ID,text=text,
-           reply_markup={"keyboard":[["Старт","Пауза"],["Статус","Статистика"],["Счёт","Сравнение","Проверка","История"],
-                                      ["График "+a+" 5" for a in ASSETS],
-                                      ["График "+a+" 15" for a in ASSETS],
-                                      ["GPT вкл","Разбор GPT","GPT выкл"]],"resize_keyboard":True})
+        tg("sendMessage",chat_id=config.TELEGRAM_CHAT_ID,text=panel.html(text),
+           parse_mode="HTML",reply_markup=panel.keyboard(db))
 
     db = connect(path)
     queue = Queue(maxsize=12)

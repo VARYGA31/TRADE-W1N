@@ -52,7 +52,7 @@ def ask(key, rows):
                        for part in item["content"] if part.get("type")=="output_text").strip()
     if not report:
         raise ValueError()
-    return "GPT • качество данных за 24 часа\n"+report[:3500]
+    return "🤖 GPT   ·   Качество данных за 24 часа\n\n"+report[:3500]
 
 
 def handle(db, text, now):
@@ -64,9 +64,9 @@ def handle(db, text, now):
         return "Нет OPENAI_API_KEY. Добавьте ключ в переменные сервиса, не в чат."
     if text in ("/gpt_on","GPT вкл"):
         db.execute("INSERT OR REPLACE INTO settings VALUES('gpt','1')")
-        return "GPT включён. Для одного платного разбора полноты журнала нажмите «Разбор GPT». До 5 попыток в сутки."
+        return "GPT включён. Для одного платного разбора полноты журнала нажмите «Запросить отчёт». До 5 попыток в сутки."
     if not db.execute("SELECT 1 FROM settings WHERE k='gpt' AND v='1'").fetchone():
-        return "GPT выключен. Включение через /gpt_on."
+        return "GPT выключен. Нажмите «Включить GPT»."
     rows = summary(db,now//60)
     if not any(row["closed"] for row in rows):
         return "Нет закрытых наблюдений за сутки. Запрос не отправлен."

@@ -48,17 +48,29 @@ def render(asset,span,bars):
     d = ImageDraw.Draw(img)
     light,muted,grid = "#eff6fc","#a2b7c8","#2a3948"
     gold,blue = "#ffca62","#85aeff"
+    for name in ("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf","arial.ttf","DejaVuSans.ttf"):
+        try:
+            font = ImageFont.truetype(name,18)
+            break
+        except OSError:
+            continue
+    else:
+        raise OSError("Установите шрифт DejaVu Sans или Arial")
     def label(x,y,s,size=18,color=muted):
-        d.text((x,y),s,font=ImageFont.load_default(size=size),fill=color)
+        d.text((x,y),s,font=font.font_variant(size=size),fill=color)
     def clock(t,fmt):
         return datetime.fromtimestamp(t/1000,MSK).strftime(fmt)
-    label(35,21,f"{asset} / USDT     {span} min",32,light)
-    label(35,68,"BINANCE SPOT    /    CLOSED CANDLES    /    MSK")
-    label(660,25,"Close  "+format(bars[-1][4],",.2f"),27,light)
-    label(660,68,clock(bars[-1][0]+span*60000,"%d %b %Y    %H:%M"))
+    label(35,21,f"{asset} / USDT     {span} мин",32,light)
+    label(35,68,"АСТРА    /    Binance    /    Закрытые свечи    /    МСК")
+    def price(value):
+        return format(value,",.2f").replace(","," ").replace(".",",")
+    label(640,25,"Закрытие   "+price(bars[-1][4]),27,light)
+    label(640,68,clock(bars[-1][0]+span*60000,"%d.%m.%Y    %H:%M"))
     label(35,115,"EMA 9",19,gold)
     label(149,115,"VWAP 20",19,blue)
-    label(350,115,"36-bar high / low",19,muted)
+    for i in range(350,385,12):
+        d.line((i,127,i+6,127),muted,2)
+    label(398,115,"Максимум и минимум за 36 свечей",19,muted)
     high,low=max(b[2] for b in bars),min(b[3] for b in bars)
     top=max(high,max(max(v) for v in values))
     bot=min(low,min(min(v) for v in values))
@@ -69,12 +81,12 @@ def render(asset,span,bars):
     for j in range(6):
         p=bot+(top-bot)*j/5
         d.line((34,y(p),940,y(p)),grid,1)
-        label(951,y(p)-10,f"{p:,.2f}",16)
+        label(951,y(p)-10,price(p),16)
     for p in (low,high):
         for k in range(36,930,14):
             d.line((k,y(p),k+6,y(p)),muted,1)
     maxvol=max(1e-12,max(b[5] for b in bars))
-    label(35,505,f"Volume  /  {asset}",17)
+    label(35,505,f"Объём  /  {asset}",17)
     for i,(t,o,h,l,c,v,q) in enumerate(bars):
         a=x(i)
         color="#36d6ae" if c>=o else "#ff7b82"

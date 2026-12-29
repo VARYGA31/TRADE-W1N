@@ -121,16 +121,16 @@ def daily(db,assets,minute):
 
 
 def report(db):
-    lines = ["История Binance • закрытые минуты"]
+    lines = ["🧠 Обучение   ·   Размах цены\n\n📚 Минутные свечи Binance"]
     for a,n in db.execute("SELECT asset,count(*) FROM candles GROUP BY asset"):
         lines.append(f"{a} • {n}")
     runs = db.execute("""SELECT asset,span,max(end_minute),train_n,test_n,mae,naive_mae
                         FROM range_runs WHERE version=? GROUP BY asset,span""",(VERSION,)).fetchall()
     if not runs:
-        lines.append("Идёт сбор. Нужны свыше двух суток обучения и отдельный день проверки UTC.")
+        lines.append("\n⏳ Для оценки нужно чуть больше двух суток данных и отдельный день проверки по UTC.\n\nМодель изучает разницу между максимумом и минимумом свечи. Направление она не предсказывает.")
     else:
-        lines.append("Диапазон • средняя ошибка в б.п. • сеть / прошлое окно. Меньше лучше.")
+        lines.append("\n📐 Средняя ошибка в базисных пунктах\nСлева — сеть, справа — повтор прошлого размаха. Чем меньше, тем лучше. 1 пункт = 0,01 %.")
         for a,s,end,n,m,mae,base in runs:
             date = datetime.fromtimestamp((end-DAY)*60,timezone.utc).date()
-            lines.append(f"{a} {s}м {date} UTC • {mae:.2f} / {base:.2f} • обучение {n}, тест {m}")
+            lines.append(f"\n{a} · {s} мин · {date} UTC\n{mae:.2f} / {base:.2f} • обучение {n}, тест {m}")
     return "\n".join(lines)
