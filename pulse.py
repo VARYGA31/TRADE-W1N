@@ -1,5 +1,6 @@
 """Personal shadow journal. Python 3.12, standard library only."""
 import json
+import paper
 import os
 import secrets
 import sqlite3
@@ -28,6 +29,7 @@ def connect(path):
       asset TEXT, span INTEGER, t INTEGER, outcome INTEGER,
       PRIMARY KEY(asset,span,t));
     """)
+    paper.setup(db)
     return db
 
 
@@ -58,16 +60,21 @@ def decide(bars):
     return direction(a,b)
 
 
-def process(db, asset, data, now):
+def process(db, asset, data, now, active=True):
     minute = now//60
     reports = []
     for span, prefix in [(15,5),(5,2)]:
         start = minute - minute%span
-        if minute == start+prefix and all(i in data for i in range(start,minute)):
+        if active and minute == start+prefix and all(i in data for i in range(start,minute)):
             pred = decide([data[i] for i in range(start,minute)])
             uid = _candidate_id(asset, f"v1-{span}", pred, start)
-            db.execute("INSERT OR IGNORE INTO trials VALUES(?,?,?,?,?,?,?,NULL,NULL)",
-                       (asset,span,start,pred,str(data[start][0]),now,uid))
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                added = db.execute("INSERT OR IGNORE INTO trials VALUES(?,?,?,?,?,?,?,NULL,NULL)",
+                                   (asset,span,start,pred,str(data[start][0]),now,uid))
+                if added.rowcount:
+                    db.execute("INSERT INTO shadow VALUES(?,?,?,?)",
+                               (asset,span,start,direction(*data[minute-1])))
         pending = db.execute("""SELECT t,prediction,ref FROM trials WHERE asset=?
           AND span=? AND outcome IS NULL AND t+span<=?""",(asset,span,minute)).fetchall()
         for t,pred,ref in pending:
@@ -110,6 +117,8 @@ def manual(db, text, now):
         return usage
     if not db.execute("SELECT 1 FROM trials WHERE asset=? AND span=? AND t=?", (a,s,t)).fetchone():
         return "В этот период гипотеза не зафиксирована."
+    if db.execute("SELECT 1 FROM levels WHERE asset=? AND span=? AND t=?", (a,s,t)).fetchone():
+        return "Порог задан. Внесите цену через /finish."
     db.execute("INSERT OR REPLACE INTO manual VALUES(?,?,?,?)",(a,s,t,fact))
     return f"1win • {a} {stamp(t)} МСК, {s} мин • {LABEL[fact]} записано вручную."
 
@@ -151,7 +160,21 @@ def command(db,msg,pin):
         return "Наблюдение включено. Отчёт после закрытия 15 минут. Сравнение с 5 минутами в /stats."
     if text in ("/pause","Пауза"):
         put(db,"active",0)
-        return "Наблюдение приостановлено."
+        return "Новые гипотезы на паузе. Открытые окна отслеживаются."
+    if text in ("/balance","Счёт"):
+        return paper.account(db)
+    if text in ("/lab","Сравнение"):
+        return paper.account(db, True)
+    if text.startswith(("/level","/finish")):
+        try:
+            op,a,s,d,h,v = text.split()
+            s = int(s)
+            t = int(datetime.strptime(d+" "+h,"%Y-%m-%d %H:%M").replace(tzinfo=MSK).timestamp()//60)
+            if op not in ("/level","/finish") or a.upper() not in ASSETS or s not in (5,15) or t%s:
+                raise ValueError()
+            return paper.price(db,(a.upper(),s,t),v,int(time.time()),op=="/finish")
+        except (ValueError,OverflowError,OSError):
+            return "Пример по началу окна МСК\n/level BTC 15 2026-12-29 23:45 50000\n/finish BTC 15 2026-12-29 23:45 50001"
     if text in ("/stats","Статистика"):
         return stats(db)
     if text.startswith("/fact"):
@@ -160,7 +183,11 @@ def command(db,msg,pin):
 
 
 def run():
-    token = os.getenv("TELEGRAM_BOT_TOKEN") or getpass("BotFather token (hidden): ").strip()
+    token = os.getenv("TELEGRAM_BOT_TOKEN")
+    if os.getenv("RAILWAY_SERVICE_ID"):
+        if not token or not config.TELEGRAM_CHAT_ID.isdecimal() or os.getenv("RAILWAY_VOLUME_MOUNT_PATH")!="/data":
+            raise SystemExit("Required: TELEGRAM_BOT_TOKEN, numeric TELEGRAM_CHAT_ID, volume /data")
+    token = token or getpass("BotFather token (hidden): ").strip()
     if not token:
         return
     def tg(method, **params):
@@ -171,7 +198,7 @@ def run():
 
     def send(text):
         tg("sendMessage",chat_id=config.TELEGRAM_CHAT_ID,text=text,
-           reply_markup={"keyboard":[["Старт","Пауза"],["Статус","Статистика"]],"resize_keyboard":True})
+           reply_markup={"keyboard":[["Старт","Пауза"],["Статус","Статистика"],["Счёт","Сравнение"]],"resize_keyboard":True})
 
     me = tg("getMe")
     print("@"+me["username"])
@@ -190,13 +217,16 @@ def run():
                 if answer:
                     send(answer)
             now = int(time.time())
-            if get(db,"active")=="1" and now//60!=checked and now%60>=3:
+            active = get(db,"active")=="1"
+            pending = db.execute("SELECT 1 FROM trials WHERE outcome IS NULL AND t+span>? LIMIT 1",
+                                 (now//60-1000,)).fetchone()
+            if (active or pending) and now//60!=checked and now%60>=3:
                 checked = now//60
                 reports,feed = [],[]
                 for asset in ASSETS:
                     try:
                         bars,ts = market(asset)
-                        reports.extend(process(db,asset,bars,ts))
+                        reports.extend(process(db,asset,bars,ts,active))
                         feed.append(asset+" OK")
                     except RuntimeError:
                         feed.append(asset+" нет данных")
@@ -213,3 +243,4 @@ if __name__=="__main__":
         run()
     except (OSError, RuntimeError,ValueError) as err:
         print("Check Telegram token and network:",type(err).__name__)
+        raise SystemExit(1)
